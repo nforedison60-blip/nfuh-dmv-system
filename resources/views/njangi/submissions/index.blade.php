@@ -44,6 +44,14 @@
                     <td class="py-2.5 px-3 text-zinc-700 dark:text-zinc-300">Session #{{ optional($submission->session)->session_number ?? $submission->njangi_session_id }}</td>
                     <td class="py-2.5 px-3 font-bold text-zinc-800 dark:text-zinc-200">
                         ${{ number_format($submission->amount, 2) }}
+                        @if (!empty($submission->beneficiary_allocations))
+                            <div class="mt-1 flex flex-col gap-0.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400">
+                                <span class="uppercase tracking-wider text-[10px] text-zinc-400">Custom split</span>
+                                @foreach ($submission->beneficiary_allocations as $beneficiaryId => $share)
+                                    <span>{{ $allocationNames[$beneficiaryId] ?? 'Member #' . $beneficiaryId }}: ${{ number_format((float) $share, 2) }}</span>
+                                @endforeach
+                            </div>
+                        @endif
                     </td>
                     <td class="py-2.5 px-3">
                         @if ($submission->screenshot_path)

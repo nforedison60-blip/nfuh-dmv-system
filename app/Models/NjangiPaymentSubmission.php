@@ -13,6 +13,7 @@ class NjangiPaymentSubmission extends Model
         'njangi_cycle_id',
         'njangi_session_id',
         'amount',
+        'beneficiary_allocations',
         'is_attending',
         'screenshot_path',
         'status',
@@ -25,6 +26,7 @@ class NjangiPaymentSubmission extends Model
 
     protected $casts = [
         'amount' => 'decimal:2',
+        'beneficiary_allocations' => 'array',
         'is_attending' => 'boolean',
         'submitted_at' => 'datetime',
         'reviewed_at' => 'datetime',

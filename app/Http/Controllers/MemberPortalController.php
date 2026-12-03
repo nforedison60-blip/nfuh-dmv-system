@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Member;
 use App\Models\NjangiSession;
 use App\Models\NjangiPaymentSubmission;
+use App\Services\Njangi\BeneficiaryAllocation;
 use App\Support\MemberResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -34,9 +35,23 @@ class MemberPortalController extends Controller
             'is_attending' => ['required', 'boolean'],
             'screenshot' => ['required', 'image', 'mimes:jpg,jpeg,png', 'max:5120'], // Max 5MB
             'member_note' => ['nullable', 'string', 'max:1000'],
+            'split_mode' => ['nullable', 'in:equal,custom'],
+            'allocations' => ['nullable', 'array'],
+            'allocations.*' => ['nullable', 'numeric', 'min:0'],
         ]);
 
         $session = NjangiSession::findOrFail($validated['njangi_session_id']);
+
+        // Optional itemised split across the session's beneficiaries (null = split equally).
+        $allocations = null;
+        if (($validated['split_mode'] ?? 'equal') === 'custom') {
+            $allocations = BeneficiaryAllocation::normalize(
+                $session,
+                $member->id,
+                $validated['amount'],
+                $request->input('allocations', [])
+            );
+        }
 
         // Prevent duplicate pending or approved submissions for this session by the same member
         $existing = NjangiPaymentSubmission::where('member_id', $member->id)
@@ -57,6 +72,7 @@ class MemberPortalController extends Controller
             'njangi_cycle_id' => $session->njangi_cycle_id,
             'njangi_session_id' => $session->id,
             'amount' => $validated['amount'],
+            'beneficiary_allocations' => $allocations,
             'is_attending' => $validated['is_attending'],
             'screenshot_path' => $path,
             'status' => 'pending',
@@ -168,14 +184,22 @@ class MemberPortalController extends Controller
         $sessionsData = [];
         foreach ($sessions as $s) {
             $bNames = [];
-            foreach ($s->beneficiaries as $b) {
-                $bNames[] = $b->cycleMember->member->first_name . ' ' . $b->cycleMember->member->last_name;
+            $bList = [];
+            foreach ($s->beneficiaries->sortBy('beneficiary_slot') as $b) {
+                $name = $b->cycleMember->member->first_name . ' ' . $b->cycleMember->member->last_name;
+                $bNames[] = $name;
+                $bList[] = [
+                    'member_id' => $b->cycleMember->member_id,
+                    'name' => $name,
+                    'is_self' => (int) $b->cycleMember->member_id === (int) $member->id,
+                ];
             }
             $sessionsData[$s->id] = [
                 'id' => $s->id,
                 'title' => $s->title ?: "Session #{$s->session_number}",
                 'date' => $s->session_date->format('Y-m-d'),
                 'beneficiaries' => $bNames,
+                'beneficiary_list' => $bList,
             ];
         }
 

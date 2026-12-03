@@ -30,7 +30,12 @@ class ApproveNjangiPaymentSubmission
             throw new RuntimeException('Cannot approve submission because this session has no beneficiaries assigned.');
         }
 
-        DB::transaction(function () use ($submission, $reviewerUserId, $reviewNote, $beneficiaries) {
+        // Work out each beneficiary's share before touching the database.
+        $shares = ! empty($submission->beneficiary_allocations)
+            ? $this->customShares($submission, $beneficiaries)
+            : $this->equalShares($submission, $beneficiaries);
+
+        DB::transaction(function () use ($submission, $reviewerUserId, $reviewNote, $shares) {
             $submission->update([
                 'status' => 'approved',
                 'reviewed_by' => $reviewerUserId,
@@ -38,13 +43,7 @@ class ApproveNjangiPaymentSubmission
                 'review_note' => $reviewNote,
             ]);
 
-            $beneficiaryCount = $beneficiaries->count();
-            $baseAmount = floor(($submission->amount / $beneficiaryCount) * 100) / 100;
-            $remainder = (int) round(($submission->amount - ($baseAmount * $beneficiaryCount)) * 100);
-
-            foreach ($beneficiaries as $sessionBeneficiary) {
-                $beneficiaryMemberId = $sessionBeneficiary->cycleMember->member_id;
-
+            foreach ($shares as $beneficiaryMemberId => $amount) {
                 $alreadyExists = NjangiContribution::where('payment_submission_id', $submission->id)
                     ->where('contributor_member_id', $submission->member_id)
                     ->where('beneficiary_member_id', $beneficiaryMemberId)
@@ -54,12 +53,6 @@ class ApproveNjangiPaymentSubmission
                     continue;
                 }
 
-                $individualAmount = $baseAmount;
-                if ($remainder > 0) {
-                    $individualAmount += 0.01;
-                    $remainder--;
-                }
-
                 NjangiContribution::create([
                     'organization_id' => $submission->organization_id,
                     'njangi_cycle_id' => $submission->njangi_cycle_id,
@@ -67,7 +60,7 @@ class ApproveNjangiPaymentSubmission
                     'contributor_member_id' => $submission->member_id,
                     'beneficiary_member_id' => $beneficiaryMemberId,
                     'payment_submission_id' => $submission->id,
-                    'amount' => $individualAmount,
+                    'amount' => $amount,
                     'payment_date' => now()->toDateString(),
                     'payment_method' => 'zelle',
                     'reference_number' => null,
@@ -75,5 +68,67 @@ class ApproveNjangiPaymentSubmission
                 ]);
             }
         });
+    }
+
+    /**
+     * Split the payment equally; leftover cents go one each to the first beneficiaries.
+     *
+     * @return array<int, string> beneficiary member_id => amount
+     */
+    private function equalShares(NjangiPaymentSubmission $submission, $beneficiaries): array
+    {
+        $totalCents = BeneficiaryAllocation::toCents($submission->amount);
+        $count = $beneficiaries->count();
+        $base = intdiv($totalCents, $count);
+        $remainder = $totalCents - ($base * $count);
+
+        $shares = [];
+        foreach ($beneficiaries as $sessionBeneficiary) {
+            $cents = $base;
+            if ($remainder > 0) {
+                $cents++;
+                $remainder--;
+            }
+            $shares[(int) $sessionBeneficiary->cycleMember->member_id] = number_format($cents / 100, 2, '.', '');
+        }
+
+        return $shares;
+    }
+
+    /**
+     * Use the member's itemised split, after checking it still matches the session.
+     *
+     * @return array<int, string> beneficiary member_id => amount
+     */
+    private function customShares(NjangiPaymentSubmission $submission, $beneficiaries): array
+    {
+        $beneficiaryIds = $beneficiaries
+            ->map(fn ($b) => (int) $b->cycleMember->member_id)
+            ->all();
+
+        $shares = [];
+        $sumCents = 0;
+
+        foreach ($submission->beneficiary_allocations as $memberId => $amount) {
+            $memberId = (int) $memberId;
+
+            if (! in_array($memberId, $beneficiaryIds, true)) {
+                throw new RuntimeException('This payment was split to someone who is no longer a beneficiary of this session. Ask the member to resubmit.');
+            }
+
+            $cents = BeneficiaryAllocation::toCents($amount);
+            if ($cents <= 0) {
+                continue;
+            }
+
+            $sumCents += $cents;
+            $shares[$memberId] = number_format($cents / 100, 2, '.', '');
+        }
+
+        if ($sumCents !== BeneficiaryAllocation::toCents($submission->amount)) {
+            throw new RuntimeException('The beneficiary amounts on this submission do not add up to the payment amount.');
+        }
+
+        return $shares;
     }
 }

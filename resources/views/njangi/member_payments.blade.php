@@ -13,8 +13,30 @@
         previewUrl: '',
         selectedSessionId: '{{ $activeSession->id ?? '' }}',
         sessions: {{ json_encode($sessionsData) }},
-        sessionDropdownOpen: false
+        sessionDropdownOpen: false,
+        playAmount: @js(old('amount', '')),
+        splitMode: @js(old('split_mode', 'equal')),
+        allocations: @js((object) old('allocations', [])),
+        payees() {
+            const s = this.sessions[this.selectedSessionId];
+            return s && s.beneficiary_list ? s.beneficiary_list : [];
+        },
+        canSplit() {
+            return this.payees().length > 1;
+        },
+        allocTotalCents() {
+            return this.payees()
+                .filter(b => !b.is_self)
+                .reduce((sum, b) => sum + Math.round((parseFloat(this.allocations[b.member_id]) || 0) * 100), 0);
+        },
+        playCents() {
+            return Math.round((parseFloat(this.playAmount) || 0) * 100);
+        },
+        money(cents) {
+            return '$' + (cents / 100).toFixed(2);
+        }
     }"
+    @if($errors->any()) x-init="showRequestModal = true" @endif
     class="w-full flex flex-col gap-6"
 >
     <!-- Main Form container tracking filters, search, page & size -->
@@ -571,6 +593,14 @@
                 <form action="{{ route('member.submissions.store') }}" method="POST" enctype="multipart/form-data" class="p-6 flex flex-col gap-5 overflow-y-auto max-h-[75vh]">
                     @csrf
 
+                    @if($errors->any())
+                        <div class="text-xs font-semibold text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl p-3.5 flex flex-col gap-1">
+                            @foreach($errors->all() as $error)
+                                <span>{{ $error }}</span>
+                            @endforeach
+                        </div>
+                    @endif
+
                     <!-- Session Selector Dropdown -->
                     <div class="flex flex-col w-full relative">
                         <label class="text-[11px] font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300 mb-1.5">
@@ -645,7 +675,55 @@
                         min="0.01"
                         required 
                         placeholder="e.g. 400.00" 
+                        x-model="playAmount"
                     />
+
+                    <!-- How to split the payment between beneficiaries -->
+                    <template x-if="canSplit()">
+                        <div class="flex flex-col w-full gap-3">
+                            <label class="text-[11px] font-bold uppercase tracking-wider text-zinc-700 dark:text-zinc-300">
+                                How should this be shared? <span class="text-red-500">*</span>
+                            </label>
+                            <input type="hidden" name="split_mode" :value="splitMode">
+                            <div class="flex items-center gap-3">
+                                <button type="button" @click="splitMode = 'equal'"
+                                    class="flex-1 text-center py-2.5 px-4 rounded-xl border text-xs font-bold transition-all cursor-pointer"
+                                    :class="splitMode === 'equal' ? 'border-zinc-950 bg-zinc-950 text-white dark:border-zinc-50 dark:bg-zinc-50 dark:text-zinc-950' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/20'">
+                                    Split equally
+                                </button>
+                                <button type="button" @click="splitMode = 'custom'"
+                                    class="flex-1 text-center py-2.5 px-4 rounded-xl border text-xs font-bold transition-all cursor-pointer"
+                                    :class="splitMode === 'custom' ? 'border-zinc-950 bg-zinc-950 text-white dark:border-zinc-50 dark:bg-zinc-50 dark:text-zinc-950' : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/40 dark:bg-zinc-950/20'">
+                                    Amount per beneficiary
+                                </button>
+                            </div>
+
+                            <div x-show="splitMode === 'custom'" class="flex flex-col gap-2 bg-zinc-50/60 dark:bg-zinc-900/40 border border-zinc-200/50 dark:border-zinc-800/60 rounded-xl p-3.5">
+                                <template x-for="b in payees()" :key="b.member_id">
+                                    <div class="flex items-center justify-between gap-3">
+                                        <span class="text-xs font-bold text-zinc-800 dark:text-zinc-200 truncate" x-text="b.is_self ? b.name + ' (you)' : b.name"></span>
+                                        <template x-if="!b.is_self">
+                                            <input type="number" step="0.01" min="0" placeholder="0.00"
+                                                :name="'allocations[' + b.member_id + ']'"
+                                                x-model="allocations[b.member_id]"
+                                                class="w-32 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-white px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-sm font-medium text-right focus:outline-none focus:border-zinc-950 dark:focus:border-zinc-50">
+                                        </template>
+                                        <template x-if="b.is_self">
+                                            <span class="w-32 text-right text-xs font-semibold text-zinc-400">$0.00</span>
+                                        </template>
+                                    </div>
+                                </template>
+                                <div class="flex items-center justify-between border-t border-zinc-200/70 dark:border-zinc-800/70 pt-2 mt-1 text-xs font-bold">
+                                    <span class="text-zinc-500 dark:text-zinc-400">Total of amounts</span>
+                                    <span :class="allocTotalCents() === playCents() ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'"
+                                          x-text="money(allocTotalCents()) + ' of ' + money(playCents())"></span>
+                                </div>
+                                <p x-show="allocTotalCents() !== playCents()" class="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                                    The amounts must add up exactly to your Play Amount.
+                                </p>
+                            </div>
+                        </div>
+                    </template>
 
                     <!-- Attendance Toggle -->
                     <div class="flex flex-col w-full">
@@ -715,7 +793,7 @@
                         <x-premium-button type="button" variant="secondary" @click="showRequestModal = false" class="py-2.5 w-full sm:w-1/2">
                             Cancel
                         </x-premium-button>
-                        <x-premium-button type="submit" variant="primary" class="py-2.5 w-full sm:w-1/2">
+                        <x-premium-button type="submit" x-bind:disabled="canSplit() && splitMode === 'custom' && allocTotalCents() !== playCents()" variant="primary" class="py-2.5 w-full sm:w-1/2">
                             Submit Payment
                         </x-premium-button>
                     </div>

@@ -34,7 +34,16 @@ class NjangiPaymentSubmissionController extends Controller
             ->orderByDesc('submitted_at')
             ->paginate(15);
 
-        return view('njangi.submissions.index', compact('submissions', 'activeCycle'));
+        // Names for any custom per-beneficiary splits shown in the table.
+        $allocationMemberIds = $submissions->getCollection()
+            ->flatMap(fn ($s) => array_keys($s->beneficiary_allocations ?? []))
+            ->unique()
+            ->values();
+        $allocationNames = \App\Models\Member::whereIn('id', $allocationMemberIds)
+            ->get()
+            ->mapWithKeys(fn ($m) => [$m->id => trim($m->first_name . ' ' . $m->last_name)]);
+
+        return view('njangi.submissions.index', compact('submissions', 'activeCycle', 'allocationNames'));
     }
 
     public function approve(
